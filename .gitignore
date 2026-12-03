@@ -1,0 +1,26 @@
+# Rust build artifacts
+rust/framegrabber-core/target/
+
+# Gradle / Android build artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Design-tool runtime artifacts (the committed surface brief is kept)
+.impeccable/questions/
+.impeccable/review/
+.impeccable/build/
+.impeccable/mocks/
+
+# Binaries are distributed through GitHub Releases, not committed
+*.apk
+*.aab
