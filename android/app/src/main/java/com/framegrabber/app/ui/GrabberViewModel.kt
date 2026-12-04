@@ -9,10 +9,12 @@ import com.framegrabber.app.data.FrameExtractor
 import com.framegrabber.app.data.GalleryWriter
 import com.framegrabber.app.data.VideoInfo
 import com.framegrabber.app.data.VideoInspector
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** The screen's observable state. */
 sealed interface GrabberState {
@@ -90,10 +92,23 @@ class GrabberViewModel(
     fun onVideoPicked(uri: Uri) {
         viewModelScope.launch {
             _state.value = GrabberState.Empty(null)
-            val info = videoInspector.inspect(uri)
-            val targets = RustBridge.nativePlanTargets(info.durationMs * 1_000, DEFAULT_INTERVAL_MS)
-            val estimated = RustBridge.nativeEstimateBytes(info.width, info.height, JPEG_QUALITY) * targets.size.toLong()
-            _state.value = GrabberState.Ready(info, DEFAULT_INTERVAL_MS, targets.size, estimated)
+            // MediaExtractor and MediaMetadataRetriever are blocking: keep them off the UI thread.
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val info = videoInspector.inspect(uri)
+                    val targets = RustBridge.nativePlanTargets(info.durationMs * 1_000, DEFAULT_INTERVAL_MS)
+                    val estimated = RustBridge.nativeEstimateBytes(info.width, info.height, JPEG_QUALITY) * targets.size.toLong()
+                    Triple(info, targets.size, estimated)
+                }
+            }
+            result.onSuccess { (info, count, estimated) ->
+                _state.value = GrabberState.Ready(info, DEFAULT_INTERVAL_MS, count, estimated)
+            }.onFailure { error ->
+                _state.value = GrabberState.Failed(
+                    message = error.message ?: "That video could not be read.",
+                    recoverable = true,
+                )
+            }
         }
     }
 
@@ -128,48 +143,58 @@ class GrabberViewModel(
                 recentThumbnails = emptyList(),
             )
 
-            val recent = mutableListOf<Thumbnail>()
-            var completed = 0
+            // Everything below is blocking: MediaExtractor, MediaCodec, the Rust JPEG
+            // encoder and MediaStore writes. Running it on Main caused an ANR.
+            withContext(Dispatchers.IO) {
+                val recent = mutableListOf<Thumbnail>()
+                var completed = 0
+                var lastUiUpdate = 0L
 
-            try {
-                val rotation = videoInspector.readRotation(video.uri)
-                frameExtractor.extract(
-                    uri = video.uri,
-                    targets = targets,
-                    rotationDegrees = rotation,
-                    quality = JPEG_QUALITY,
-                    onFrame = { targetIndex, targetUs, jpeg ->
-                        val fileName = RustBridge.nativeFrameFileName(targetIndex, targetUs)
-                        val uri = galleryWriter.write(album, fileName, jpeg)
+                try {
+                    val rotation = videoInspector.readRotation(video.uri)
+                    frameExtractor.extract(
+                        uri = video.uri,
+                        targets = targets,
+                        rotationDegrees = rotation,
+                        quality = JPEG_QUALITY,
+                        onFrame = { targetIndex, targetUs, jpeg ->
+                            val fileName = RustBridge.nativeFrameFileName(targetIndex, targetUs)
+                            val uri = galleryWriter.write(album, fileName, jpeg)
 
-                        completed++
-                        val thumb = Thumbnail(targetIndex, targetUs, uri)
-                        recent.add(0, thumb)
-                        if (recent.size > 8) recent.removeAt(recent.size - 1)
+                            completed++
+                            recent.add(0, Thumbnail(targetIndex, targetUs, uri))
+                            if (recent.size > 8) recent.removeAt(recent.size - 1)
 
-                        _state.value = GrabberState.Capturing(
-                            video = video,
-                            intervalMs = intervalMs,
-                            total = targets.size,
-                            completed = completed,
-                            currentTargetUs = targetUs,
-                            recentThumbnails = recent.toList(),
-                        )
-                    },
-                )
+                            // ~12 UI updates a second is smooth and avoids thousands of
+                            // recompositions when the user asks for a lot of frames.
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiUpdate >= 80L || completed == targets.size) {
+                                lastUiUpdate = now
+                                _state.value = GrabberState.Capturing(
+                                    video = video,
+                                    intervalMs = intervalMs,
+                                    total = targets.size,
+                                    completed = completed,
+                                    currentTargetUs = targetUs,
+                                    recentThumbnails = recent.toList(),
+                                )
+                            }
+                        },
+                    )
 
-                val albumUri = GalleryWriter.albumUri(context, album)
-                _state.value = GrabberState.Finished(video, targets.size, albumUri!!)
-                _effects.tryEmit(GrabberEffect.ShowSnackbar(
-                    message = "$targets.size photographs in Pictures/Frame Grabber/${video.displayName}",
-                    actionLabel = "Open gallery",
-                    action = { _effects.tryEmit(GrabberEffect.OpenGallery(albumUri!!)) },
-                ))
-            } catch (error: Exception) {
-                _state.value = GrabberState.Failed(
-                    message = error.message ?: "Extraction failed.",
-                    recoverable = error is IllegalArgumentException || error is IllegalStateException,
-                )
+                    val albumUri = GalleryWriter.albumUri(context, album)
+                    _state.value = GrabberState.Finished(video, targets.size, albumUri!!)
+                    _effects.tryEmit(GrabberEffect.ShowSnackbar(
+                        message = "$targets.size photographs in Pictures/Frame Grabber/${video.displayName}",
+                        actionLabel = "Open gallery",
+                        action = { _effects.tryEmit(GrabberEffect.OpenGallery(albumUri!!)) },
+                    ))
+                } catch (error: Exception) {
+                    _state.value = GrabberState.Failed(
+                        message = error.message ?: "Extraction failed.",
+                        recoverable = error is IllegalArgumentException || error is IllegalStateException,
+                    )
+                }
             }
         }
     }

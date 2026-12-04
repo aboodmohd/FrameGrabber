@@ -32,6 +32,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
@@ -246,30 +247,29 @@ private fun CapturingState(
     completed: Int,
     recentThumbnails: List<Thumbnail>,
 ) {
+    val fraction = if (total > 0) completed.toFloat() / total else 0f
+
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         VideoPreviewCard(video = video)
         IntervalControl(intervalMs, total, 0, {}, enabled = false)
         SampleRuler(total = total, completed = completed, modifier = Modifier.fillMaxWidth())
         if (recentThumbnails.isNotEmpty()) ThumbnailStrip(recentThumbnails)
-        Button(
-            onClick = {},
-            modifier = Modifier.fillMaxWidth().height(56.dp),
-            enabled = false,
-            shape = RoundedCornerShape(16.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Capturing $completed/$total", style = AppTypography.titleMedium)
-                Spacer(Modifier.width(12.dp))
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    strokeWidth = 2.dp,
+
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Capturing", style = AppTypography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "$completed/$total  •  ${(fraction * 100).toInt()}%",
+                    style = MeasurementStyle,
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            )
         }
     }
 }
